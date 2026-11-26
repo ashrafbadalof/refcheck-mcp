@@ -1,0 +1,19 @@
+CLAUDE.md
+
+# secrets / local settings
+.env
+.claude/settings.local.json
+
+# python
+.venv/
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+
+# eval outputs and caches
+evals/results/
+.cache/

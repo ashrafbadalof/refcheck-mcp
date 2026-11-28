@@ -17,3 +17,6 @@ dist/
 # eval outputs and caches
 evals/results/
 .cache/
+
+# machine-specific MCP registration (copy .mcp.json.example)
+.mcp.json

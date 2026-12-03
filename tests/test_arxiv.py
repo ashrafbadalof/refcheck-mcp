@@ -17,7 +17,7 @@ ERROR_FEED = """<?xml version='1.0' encoding='UTF-8'?>
 
 def make_client(handler):
     http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    return ArxivClient(http, min_interval=0)
+    return ArxivClient(http)
 
 
 @pytest.mark.anyio
@@ -100,20 +100,3 @@ def test_old_style_id_and_journal_fields():
 
 def test_query_words_drop_stopwords_and_operators():
     assert title_query_words("A Study of AND/OR in the Wild") == ["study", "wild"]
-
-
-@pytest.mark.anyio
-async def test_throttle_spaces_requests(monkeypatch):
-    sleeps = []
-
-    async def fake_sleep(seconds):
-        sleeps.append(seconds)
-
-    monkeypatch.setattr("refcheck_mcp.sources.arxiv.asyncio.sleep", fake_sleep)
-    http = httpx.AsyncClient(
-        transport=httpx.MockTransport(lambda r: httpx.Response(200, text=arxiv_feed()))
-    )
-    client = ArxivClient(http, min_interval=3.0)
-    await client.get_by_id("1")
-    await client.get_by_id("2")
-    assert len(sleeps) == 1 and 2.5 < sleeps[0] <= 3.0

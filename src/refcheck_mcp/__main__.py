@@ -15,10 +15,14 @@ from dotenv import load_dotenv
 
 from refcheck_mcp.config import Settings
 from refcheck_mcp.server import build_verifier, create_server
+from refcheck_mcp.transports import polite_transport
 
 
 async def _serve(settings: Settings) -> None:
-    async with httpx.AsyncClient(timeout=settings.timeout, follow_redirects=True) as http:
+    transport = polite_transport()  # rate limits; no cache: users want fresh answers
+    async with httpx.AsyncClient(
+        transport=transport, timeout=settings.timeout, follow_redirects=True
+    ) as http:
         server = create_server(build_verifier(settings, http))
         await server.run_stdio_async()
 

@@ -1,14 +1,13 @@
 """arXiv API client (Atom XML). Knows nothing about MCP.
 
 Docs: https://info.arxiv.org/help/api/user-manual.html
-arXiv asks clients to wait about 3 seconds between requests; `min_interval` does that.
+arXiv asks clients to wait about 3 seconds between requests; RateLimitTransport
+(transports.py) does that, below the cache, so cached answers never wait.
 """
 
 from __future__ import annotations
 
-import asyncio
 import re
-import time
 import xml.etree.ElementTree as ET
 
 import httpx
@@ -30,11 +29,8 @@ _ID_IN_URL = re.compile(r"arxiv\.org/abs/(.+?)(v\d+)?$")
 
 
 class ArxivClient:
-    def __init__(self, http: httpx.AsyncClient, min_interval: float = 3.0) -> None:
+    def __init__(self, http: httpx.AsyncClient) -> None:
         self._http = http
-        self._min_interval = min_interval
-        self._lock = asyncio.Lock()
-        self._last_request = 0.0
 
     async def get_by_id(self, arxiv_id: str) -> Paper | None:
         """Fetch one paper by arXiv id (e.g. '1706.03762'). None if it does not exist."""
@@ -56,18 +52,12 @@ class ArxivClient:
         return parse_feed(self._check(resp))
 
     async def _request(self, params: dict[str, str]) -> httpx.Response:
-        async with self._lock:
-            wait = self._last_request + self._min_interval - time.monotonic()
-            if wait > 0:
-                await asyncio.sleep(wait)
-            try:
-                return await self._http.get(
-                    API_URL, params=params, headers={"User-Agent": f"refcheck-mcp/{__version__}"}
-                )
-            except httpx.HTTPError as exc:
-                raise SourceError(f"arXiv request failed: {type(exc).__name__}: {exc}") from exc
-            finally:
-                self._last_request = time.monotonic()
+        try:
+            return await self._http.get(
+                API_URL, params=params, headers={"User-Agent": f"refcheck-mcp/{__version__}"}
+            )
+        except httpx.HTTPError as exc:
+            raise SourceError(f"arXiv request failed: {type(exc).__name__}: {exc}") from exc
 
     @staticmethod
     def _check(resp: httpx.Response) -> str:

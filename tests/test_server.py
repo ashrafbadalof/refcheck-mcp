@@ -40,7 +40,7 @@ class FakeInternet:
 
 def make_server(internet: FakeInternet):
     http = httpx.AsyncClient(transport=httpx.MockTransport(internet))
-    return create_server(Verifier(CrossrefClient(http), ArxivClient(http, min_interval=0)))
+    return create_server(Verifier(CrossrefClient(http), ArxivClient(http)))
 
 
 @pytest.mark.anyio

@@ -3,6 +3,8 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import logging
+import shutil
 import time
 from pathlib import Path
 
@@ -12,8 +14,10 @@ from dotenv import load_dotenv
 from refcheck_mcp.config import Settings
 from refcheck_mcp.server import build_verifier
 from refcheck_mcp.sources.errors import SourceError
+from refcheck_mcp.transports import CachingTransport, polite_transport
 
 DATA = Path(__file__).parent / "references.jsonl"
+CACHE_DIR = Path(__file__).parent.parent / ".cache" / "http"
 
 
 def load_cases(path: Path, split: str | None = None) -> list[dict]:
@@ -54,17 +58,28 @@ def print_report(rows: list[dict]) -> None:
     print(f"Source errors:   {errors}")
 
 
-async def main(split: str | None) -> None:
+async def main(split: str | None, refresh: bool) -> None:
     cases = load_cases(DATA, split)
     load_dotenv()
     settings = Settings.from_env()
-    async with httpx.AsyncClient(timeout=settings.timeout, follow_redirects=True) as http:
+    if refresh:
+        shutil.rmtree(CACHE_DIR, ignore_errors=True)
+    cache = CachingTransport(polite_transport(), CACHE_DIR)
+    start = time.monotonic()
+    async with httpx.AsyncClient(
+        transport=cache, timeout=settings.timeout, follow_redirects=True
+    ) as http:
         verifier = build_verifier(settings, http)
         rows = [await run_case(verifier, c) for c in cases]
     print_report(rows)
+    print(f"Cache:           {cache.hits} hits, {cache.misses} misses")
+    print(f"Total time:      {time.monotonic() - start:.1f}s")
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.WARNING)  # hide httpx's per-request INFO lines
     parser = argparse.ArgumentParser(description="Score Verifier.verify on the reference test set.")
     parser.add_argument("--split", choices=["dev", "holdout"], help="only run this split")
-    asyncio.run(main(parser.parse_args().split))
+    parser.add_argument("--refresh", action="store_true", help="empty the cache first")
+    args = parser.parse_args()
+    asyncio.run(main(args.split, args.refresh))

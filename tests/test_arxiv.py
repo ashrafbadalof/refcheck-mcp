@@ -100,3 +100,10 @@ def test_old_style_id_and_journal_fields():
 
 def test_query_words_drop_stopwords_and_operators():
     assert title_query_words("A Study of AND/OR in the Wild") == ["study", "wild"]
+
+
+def test_query_words_keep_version_numbers_whole():
+    # Found by the eval: arXiv indexes "Qwen2.5" as one word, so "qwen2" + "5" found nothing.
+    words = title_query_words("Qwen2.5-VL Technical Report")
+    assert words == ["qwen2.5", "vl", "technical", "report"]
+    assert title_query_words("GPT-3.5 and v1.0. Done.") == ["gpt", "3.5", "v1.0", "done"]

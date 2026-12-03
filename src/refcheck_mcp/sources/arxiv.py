@@ -26,6 +26,9 @@ _STOPWORDS = {
 }
 _MAX_QUERY_WORDS = 10
 _ID_IN_URL = re.compile(r"arxiv\.org/abs/(.+?)(v\d+)?$")
+# A query word: letters/digits, keeping inner dots ("qwen2.5", "gpt-3.5" -> "gpt", "3.5"),
+# because arXiv indexes "qwen2.5" as one word. Sentence dots ("learning.") are dropped.
+_QUERY_WORD = re.compile(r"[a-z0-9]+(?:\.[a-z0-9]+)*")
 
 
 class ArxivClient:
@@ -67,7 +70,7 @@ class ArxivClient:
 
 
 def title_query_words(title: str) -> list[str]:
-    words = re.findall(r"[a-z0-9]+", title.lower())
+    words = _QUERY_WORD.findall(title.lower())
     meaningful = [w for w in words if w not in _STOPWORDS and len(w) > 1]
     return meaningful[:_MAX_QUERY_WORDS]
 

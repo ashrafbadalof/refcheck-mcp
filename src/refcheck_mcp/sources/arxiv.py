@@ -20,10 +20,10 @@ API_URL = "https://export.arxiv.org/api/query"
 NS = {"a": "http://www.w3.org/2005/Atom", "arxiv": "http://arxiv.org/schemas/atom"}
 
 # Words dropped from search queries: too common to help, and AND/OR/NOT are operators.
-_STOPWORDS = {
-    "a", "an", "and", "are", "as", "at", "by", "for", "from", "in", "is", "it", "of",
-    "on", "or", "not", "the", "to", "with", "via", "we", "our", "its", "into", "andnot",
-}
+_STOPWORDS = set(
+    "a an and are as at by for from in is it of on or not the to with via we our its into".split()
+    + ["andnot"]
+)
 _MAX_QUERY_WORDS = 10
 _ID_IN_URL = re.compile(r"arxiv\.org/abs/(.+?)(v\d+)?$")
 # A query word: letters/digits, keeping inner dots ("qwen2.5", "gpt-3.5" -> "gpt", "3.5"),

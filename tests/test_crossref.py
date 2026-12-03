@@ -44,11 +44,16 @@ async def test_search_sends_query_and_returns_papers():
         seen.append(request)
         return httpx.Response(200, json={"message": {"items": [DEEP_LEARNING, {"title": []}]}})
 
-    papers = await make_client(handler).search("Deep learning", ["LeCun"], rows=3)
+    papers = await make_client(handler).search(
+        "Deep learning", ["et al.", "LeCun", "Bengio"], rows=3
+    )
 
     params = seen[0].url.params
-    assert params["query.bibliographic"] == "Deep learning LeCun"
+    assert params["query.bibliographic"] == "Deep learning"
+    assert params["query.author"] == "LeCun"  # first real author only, in its own field
     assert params["rows"] == "3"
+    assert "type:journal-article" in params["filter"]  # only paper types are searched
+    assert "type:dataset" not in params["filter"]
     assert [p.doi for p in papers] == ["10.1038/nature14539"]  # item without title skipped
 
 

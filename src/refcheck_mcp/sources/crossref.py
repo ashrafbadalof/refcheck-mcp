@@ -6,6 +6,7 @@ Docs: https://api.crossref.org/swagger-ui/index.html
 from __future__ import annotations
 
 import html
+import re
 from typing import Any
 from urllib.parse import quote
 
@@ -17,6 +18,8 @@ from refcheck_mcp.sources.errors import SourceError
 
 BASE_URL = "https://api.crossref.org"
 SEARCH_FIELDS = "DOI,title,author,issued,container-title,type,URL,score"
+PAPER_TYPES = ("journal-article", "proceedings-article", "posted-content", "book-chapter", "report")
+SEARCH_ROWS = 10
 
 
 def user_agent(mailto: str | None) -> str:
@@ -37,12 +40,24 @@ class CrossrefClient:
         return parse_work(data["message"])
 
     async def search(
-        self, title: str, authors: list[str] | None = None, rows: int = 5
+        self, title: str, authors: list[str] | None = None, rows: int = SEARCH_ROWS
     ) -> list[Paper]:
-        """Bibliographic search. The year is left out on purpose: a wrong cited
-        year should not push the real paper down the list."""
-        query = " ".join([title, *(authors or [])])
-        params = {"query.bibliographic": query, "rows": str(rows), "select": SEARCH_FIELDS}
+        """Search paper types by title, boosted by the first cited author.
+
+        Only the first author goes into the query, in its own field: found by the eval,
+        a wrong co-author mixed into the title query ("... AlphaFold J. Jumper D. Baker")
+        pushed the real paper out of the top results. The other authors are checked
+        later by matching.py. The year is left out for the same reason.
+        """
+        params = {
+            "query.bibliographic": title,
+            "rows": str(rows),
+            "select": SEARCH_FIELDS,
+            "filter": ",".join(f"type:{t}" for t in PAPER_TYPES),
+        }
+        first_author = next((n for n in (_strip_et_al(a) for a in authors or []) if n), None)
+        if first_author:
+            params["query.author"] = first_author
         data = await self._get("/works", params)
         items = data["message"]["items"] if data else []
         return [p for p in (parse_work(it) for it in items) if p is not None]
@@ -92,6 +107,12 @@ def parse_work(item: dict[str, Any]) -> Paper | None:
         source="crossref",
         extra={"type": item.get("type"), "crossref_score": item.get("score")},
     )
+
+
+def _strip_et_al(name: str) -> str:
+    """'Vaswani et al.' -> 'Vaswani'; 'et al.' / 'others' -> ''."""
+    name = re.sub(r"\bet\.?\s*al\.?\s*$|^(and\s+)?others$", "", name.strip(), flags=re.IGNORECASE)
+    return name.strip(" ,")
 
 
 def _year(item: dict[str, Any]) -> int | None:

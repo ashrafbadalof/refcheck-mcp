@@ -41,6 +41,38 @@ class RateLimitTransport(httpx.AsyncBaseTransport):
         await self._inner.aclose()
 
 
+class RetryTransport(httpx.AsyncBaseTransport):
+    """Tries again after a short pause when a request fails for a temporary reason
+    (429, 5xx, timeout, connection error). Waits 1 s, then 2 s; then gives up."""
+
+    def __init__(self, inner: httpx.AsyncBaseTransport, retries: int = 2, backoff: float = 1.0):
+        self._inner = inner
+        self._retries = retries
+        self._backoff = backoff
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        for attempt in range(self._retries + 1):
+            last_try = attempt == self._retries
+            delay = self._backoff * 2**attempt
+            try:
+                response = await self._inner.handle_async_request(request)
+            except httpx.TransportError:
+                if last_try:
+                    raise
+            else:
+                if is_real_answer(response.status_code) or last_try:
+                    return response
+                retry_after = response.headers.get("retry-after", "")
+                if retry_after.isdigit():  # the server says how long to wait (capped)
+                    delay = max(delay, min(float(retry_after), 10.0))
+                await response.aclose()
+            await asyncio.sleep(delay)
+        raise AssertionError("unreachable")
+
+    async def aclose(self) -> None:
+        await self._inner.aclose()
+
+
 class CachingTransport(httpx.AsyncBaseTransport):
     """Saves real answers to disk (one JSON file per URL) and replays them later.
 
@@ -91,8 +123,11 @@ def is_real_answer(status: int) -> bool:
 
 
 def polite_transport() -> httpx.AsyncBaseTransport:
-    """The real network, with the per-host rate limits applied."""
-    return RateLimitTransport(httpx.AsyncHTTPTransport(), DEFAULT_INTERVALS)
+    """The real network with retries and per-host rate limits.
+
+    Retry sits above the rate limit, so every retry also respects the limit.
+    """
+    return RetryTransport(RateLimitTransport(httpx.AsyncHTTPTransport(), DEFAULT_INTERVALS))
 
 
 def _to_response(entry: dict, request: httpx.Request) -> httpx.Response:

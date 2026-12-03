@@ -1,7 +1,7 @@
 import httpx
 import pytest
 
-from refcheck_mcp.transports import CachingTransport, RateLimitTransport
+from refcheck_mcp.transports import CachingTransport, RateLimitTransport, RetryTransport
 
 
 class Network:
@@ -112,4 +112,59 @@ async def test_cache_hit_skips_the_rate_limit(monkeypatch, tmp_path):
     await http.get("https://export.arxiv.org/api/query", params={"id_list": "1"})
     await http.get("https://export.arxiv.org/api/query", params={"id_list": "1"})
 
+    assert network.calls == 1 and sleeps == []
+
+
+@pytest.fixture
+def sleeps(monkeypatch):
+    recorded = []
+
+    async def fake_sleep(seconds):
+        recorded.append(seconds)
+
+    monkeypatch.setattr("refcheck_mcp.transports.asyncio.sleep", fake_sleep)
+    return recorded
+
+
+@pytest.mark.anyio
+async def test_retry_recovers_from_a_temporary_failure(sleeps):
+    # Found by the eval: a burst of new requests got a few one-off Crossref failures.
+    network = Network(503, 200)
+    http = httpx.AsyncClient(transport=RetryTransport(httpx.MockTransport(network)))
+    response = await http.get("https://api.crossref.org/works")
+    assert response.status_code == 200
+    assert network.calls == 2 and sleeps == [1.0]
+
+
+@pytest.mark.anyio
+async def test_retry_gives_up_after_two_retries(sleeps):
+    network = Network(503)
+    http = httpx.AsyncClient(transport=RetryTransport(httpx.MockTransport(network)))
+    response = await http.get("https://api.crossref.org/works")
+    assert response.status_code == 503
+    assert network.calls == 3 and sleeps == [1.0, 2.0]
+
+
+@pytest.mark.anyio
+async def test_retry_honours_retry_after_and_network_errors(sleeps):
+    calls = []
+
+    def flaky(request):
+        calls.append(request)
+        if len(calls) == 1:
+            raise httpx.ConnectError("blip")
+        if len(calls) == 2:
+            return httpx.Response(429, headers={"Retry-After": "5"})
+        return httpx.Response(200)
+
+    http = httpx.AsyncClient(transport=RetryTransport(httpx.MockTransport(flaky), retries=3))
+    assert (await http.get("https://api.crossref.org/works")).status_code == 200
+    assert sleeps == [1.0, 5.0]
+
+
+@pytest.mark.anyio
+async def test_no_retry_for_real_answers(sleeps):
+    network = Network(404)
+    http = httpx.AsyncClient(transport=RetryTransport(httpx.MockTransport(network)))
+    assert (await http.get("https://api.crossref.org/works/10.1/x")).status_code == 404
     assert network.calls == 1 and sleeps == []

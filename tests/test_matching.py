@@ -8,12 +8,13 @@ from refcheck_mcp.matching import (
     normalize_text,
     same_work,
     title_similarity,
+    title_word_diff,
 )
 from refcheck_mcp.models import Author, Paper
 
 
 def paper(title, families, year, doi=None, source="crossref", **extra):
-    authors = tuple(Author(name=f"X {f}", family=f) for f in families)
+    authors = tuple(Author(name=f, family=f) for f in families)  # family name only
     return Paper(title=title, authors=authors, year=year, doi=doi, source=source, extra=extra)
 
 
@@ -196,3 +197,66 @@ def test_to_dict_is_json_friendly():
     json.dumps(data)
     assert data["verdict"] == "details_wrong"
     assert data["matched"]["title_score"] == 100.0
+
+
+# ---------- found by the eval (fix loop) ----------
+
+
+def test_same_family_name_but_different_first_name_is_flagged():
+    # broken-011: "Yuheng Li" is not "Chunyuan Li", even though both are "Li".
+    found = (
+        Author("Haotian Liu", "Liu"),
+        Author("Chunyuan Li", "Li"),
+        Author("Yong Jae Lee", "Lee"),
+    )
+    matched, missing = compare_authors(("Haotian Liu", "Yuheng Li", "Yong Jae Lee"), found)
+    assert missing == ("Yuheng Li",)
+
+
+@pytest.mark.parametrize(
+    "cited, real",
+    [
+        ("J. Smith", Author("John Smith", "Smith")),
+        ("Smith, J.", Author("John Smith", "Smith")),
+        ("Smith J", Author("John Smith", "Smith")),
+        ("Smith", Author("John Smith", "Smith")),  # no first name cited
+        ("J. Smith", Author("Smith", "Smith")),  # no first name in the record
+        ("Jörn-Henrik Jacobsen", Author("Jorn-Henrik Jacobsen")),  # arXiv: no family field
+        ("van der Berg", Author("Jan van der Berg", "van der Berg")),
+        ("J. D. Watson", Author("J. D. WATSON", "WATSON")),  # upper case on Crossref
+    ],
+)
+def test_first_name_check_keeps_normal_variants(cited, real):
+    assert compare_authors((cited,), (real,)) == ((cited,), ())
+
+
+def test_added_word_in_long_title_is_flagged():
+    # broken-013: overall similarity is 95 ("same"), but a word was added.
+    cited = "Chain-of-thought prompting elicits reasoning in large vision-language models"
+    real = "Chain-of-Thought Prompting Elicits Reasoning in Large Language Models"
+    assert title_similarity(cited, real) >= 95
+    assert title_word_diff(cited, real) == (["vision"], [])
+    a = decide(CitedRef(cited, ("Jason Wei",), 2022), [paper(real, ["Wei"], 2022)])
+    assert a.verdict == "details_wrong"
+    assert "not in the real title: vision" in a.mismatches[0].message
+
+
+@pytest.mark.parametrize(
+    "cited, real",
+    [
+        ("Theory of planned behaviour", "The theory of planned behavior"),  # spelling, filler
+        ("Language-image pretraining", "Language-Image Pre-training"),  # joined vs split
+        ("Language image pre training", "Language-Image Pretraining"),
+        ("Vision & language", "Vision and Language"),
+        ("What's up with VLMs?", 'What\'s "up" with VLMs'),
+    ],
+)
+def test_harmless_title_differences_are_not_flagged(cited, real):
+    assert title_word_diff(cited, real) == ([], [])
+
+
+def test_changed_number_in_title_is_flagged():
+    added, dropped = title_word_diff(
+        "Kinetics-600 human action dataset", "Kinetics-700 human action dataset"
+    )
+    assert (added, dropped) == (["600"], ["700"])

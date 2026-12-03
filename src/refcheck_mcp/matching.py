@@ -13,6 +13,7 @@ TITLE_SAME = 95.0  # title score >= this: same title (tiny differences only)
 TITLE_PLAUSIBLE = 80.0  # below this, a candidate is not considered the cited paper
 AUTHOR_NAME_SIMILARITY = 90.0  # family names this similar count as equal (typos, transliteration)
 AMBIGUITY_MARGIN = 3.0  # two different works within this rank distance -> ambiguous
+SPELLING_SIMILARITY = 85.0  # title words this similar are variants ("behaviour"/"behavior")
 MAX_AUTHORS_SHOWN = 6
 
 Verdict = Literal["verified", "details_wrong", "not_found", "ambiguous"]
@@ -21,6 +22,10 @@ _ET_AL = {"et al", "et al.", "others", "and others", "et. al.", "etal"}
 _NAME_SUFFIXES = {"jr", "sr", "ii", "iii", "iv"}
 _INITIALS = re.compile(r"^(?:[A-Z]\.?){1,3}$")  # "J", "J.", "JA", "J.A."
 _TRAILING_ET_AL = re.compile(r"[\s,]+(et\.?\s*al\.?|and others)\s*$", re.IGNORECASE)
+# Lower-case parts of family names; they are not given names ("van der Berg").
+_NAME_PARTICLES = {"van", "von", "der", "den", "de", "da", "di", "du", "del", "la", "le", "ter"}
+# Small words that do not change what a title is about ("&" vs "and", "a" vs "the").
+_TITLE_FILLER = {"a", "an", "the", "and", "of", "for", "in", "on", "with", "to", "via", "by"}
 
 
 @dataclass(frozen=True)
@@ -104,6 +109,52 @@ def title_similarity(a: str, b: str) -> float:
     return round(fuzz.ratio(normalize_text(a), normalize_text(b)), 1)
 
 
+def title_word_diff(cited: str, actual: str) -> tuple[list[str], list[str]]:
+    """(words only in the cited title, words only in the real title), ignoring small
+    filler words, spelling variants and joined/split words ("pre training"/"pretraining").
+
+    Catches small but real changes that the overall similarity misses on long titles,
+    e.g. "...large vision-language models" vs "...large language models".
+    """
+    a, b = normalize_text(cited).split(), normalize_text(actual).split()
+    return _unmatched_words(a, b), _unmatched_words(b, a)
+
+
+def _unmatched_words(words: list[str], other: list[str]) -> list[str]:
+    others = set(other)
+    joined = {x + y for x, y in zip(other, other[1:], strict=False)}
+    out = []
+    for i, w in enumerate(words):
+        before = words[i - 1] if i > 0 else ""
+        after = words[i + 1] if i + 1 < len(words) else ""
+        if w in _TITLE_FILLER or w in others or w in joined:
+            continue
+        if before + w in others or w + after in others:  # "pre training" vs "pretraining"
+            continue
+        if len(w) >= 5 and any(fuzz.ratio(w, o) >= SPELLING_SIMILARITY for o in others):
+            continue
+        out.append(w)
+    return out
+
+
+def _split_name(name: str) -> tuple[str, str]:
+    """Split a name into (family part, given part) as raw text.
+
+    'J. Smith', 'John Smith', 'Smith, J.' and 'Smith J' -> ('Smith', 'J.' / 'John').
+    A trailing "et al." and suffixes like "Jr." are dropped.
+    """
+    name = _TRAILING_ET_AL.sub("", name)
+    given = ""
+    if "," in name:
+        name, _, given = name.partition(",")
+    raw = [t for t in name.split() if normalize_text(t) not in _NAME_SUFFIXES]
+    if given or not raw:
+        return " ".join(raw), given
+    if len(raw) >= 2 and _INITIALS.match(raw[-1]) and not _INITIALS.match(raw[0]):
+        return " ".join(raw[:-1]), raw[-1]  # "Smith J" / "Smith JA": family name comes first
+    return raw[-1], " ".join(raw[:-1])
+
+
 def family_key(name: str) -> str:
     """Reduce a person's name to a comparable family-name key.
 
@@ -112,18 +163,27 @@ def family_key(name: str) -> str:
     the same rule on both sides, so they still compare equal.
     A trailing "et al." is ignored: 'Vaswani et al.' -> 'vaswani'.
     """
-    name = _TRAILING_ET_AL.sub("", name)
-    if "," in name:
-        name = name.split(",")[0]
-    raw = [t for t in name.split() if normalize_text(t) not in _NAME_SUFFIXES]
-    if len(raw) >= 2 and _INITIALS.match(raw[-1]) and not _INITIALS.match(raw[0]):
-        raw = raw[:-1]  # "Smith J" / "Smith JA": family name comes first
-    tokens = normalize_text(" ".join(raw)).split()
+    tokens = normalize_text(_split_name(name)[0]).split()
     return tokens[-1] if tokens else ""
+
+
+def given_initial(given: str) -> str:
+    """First letter of a given name ('John', 'J.', 'Jörn-Henrik' -> 'j'); '' if none."""
+    tokens = [t for t in normalize_text(given).split() if t not in _NAME_PARTICLES]
+    return tokens[0][0] if tokens else ""
 
 
 def _author_key(author: Author) -> str:
     return family_key(author.family or author.name)
+
+
+def _author_parts(author: Author) -> tuple[str, str]:
+    """(family key, given initial) of a found author."""
+    if author.family and author.name.endswith(author.family):
+        given = author.name[: -len(author.family)]
+    else:
+        given = _split_name(author.name)[1]
+    return _author_key(author), given_initial(given)
 
 
 def _is_et_al(name: str) -> bool:
@@ -134,8 +194,13 @@ def compare_authors(
     cited: tuple[str, ...], found: tuple[Author, ...]
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """Return (matched, missing) cited authors. Only the cited names are checked:
-    citations often list just the first few authors."""
-    found_keys = [_author_key(a) for a in found]
+    citations often list just the first few authors.
+
+    A cited author matches a real one when the family names match and, if both
+    have a given name, the first letters agree: 'J. Smith' == 'John Smith',
+    but 'Yuheng Li' != 'Chunyuan Li'.
+    """
+    found_parts = [_author_parts(a) for a in found]
     matched, missing = [], []
     for name in cited:
         if _is_et_al(name):
@@ -143,7 +208,13 @@ def compare_authors(
         key = family_key(name)
         if not key:
             continue
-        hit = any(fuzz.ratio(key, fk) >= AUTHOR_NAME_SIMILARITY for fk in found_keys if fk)
+        initial = given_initial(_split_name(name)[1])
+        hit = any(
+            fuzz.ratio(key, fk) >= AUTHOR_NAME_SIMILARITY
+            and (not initial or not fi or initial == fi)  # unknown first name: give benefit
+            for fk, fi in found_parts
+            if fk
+        )
         (matched if hit else missing).append(name)
     return tuple(matched), tuple(missing)
 
@@ -179,14 +250,19 @@ def compare_fields(ref: CitedRef, cand: Candidate) -> tuple[list[Mismatch], list
     notes: list[str] = []
     paper = cand.paper
 
-    if cand.title_score < TITLE_SAME:
+    added, dropped = title_word_diff(ref.title, paper.title)
+    if cand.title_score < TITLE_SAME or added or dropped:
+        details = [f"similarity {cand.title_score:.0f}/100"]
+        if added:
+            details.append("not in the real title: " + ", ".join(added))
+        if dropped:
+            details.append("missing from the cited title: " + ", ".join(dropped))
         mismatches.append(
             Mismatch(
                 "title",
                 ref.title,
                 paper.title,
-                f"title: cited '{ref.title}', actual '{paper.title}' "
-                f"(similarity {cand.title_score:.0f}/100)",
+                f"title: cited '{ref.title}', actual '{paper.title}' ({'; '.join(details)})",
             )
         )
     if cand.authors_missing:
